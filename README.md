@@ -24,6 +24,26 @@ celulares enviarem ao mesmo tempo, os áudios não se sobrepõem.
   liberada após um primeiro toque/clique na página — um aviso aparece até
   isso acontecer.
 
+## Armazenamento, senha e limites
+
+- **Onde os áudios ficam salvos**: em **memória (RAM)** do processo do
+  servidor — não há disco nem banco de dados. Isso significa que os áudios
+  **somem a cada reinício do servidor** (novo deploy, o processo dormir no
+  plano free do Render após ~15 min sem uso, ou um crash). Se precisar de
+  persistência real entre reinícios, é preciso evoluir para um banco de
+  dados ou storage externo (S3, etc.) — não implementado aqui.
+- **Limite de armazenamento**: por padrão, até **150MB por sala**
+  (configurável via `STORAGE_LIMIT_MB`). Ao ultrapassar o limite, os áudios
+  mais antigos **já ouvidos** são apagados automaticamente para abrir espaço.
+  Cada upload individual também tem um teto de 50MB.
+- **Excluir áudios**: no painel do receptor, cada item da lista tem um ícone
+  de lixeira para excluir individualmente, e o ícone de lixeira no topo do
+  painel "Transmissões" apaga todos os áudios da sala atual.
+- **Senha de acesso**: defina a variável de ambiente `APP_PASSWORD` para
+  exigir usuário/senha (HTTP Basic Auth nativo do navegador) antes de
+  qualquer acesso ao app — tanto no modo receptor quanto no emissor. Sem essa
+  variável definida, o app fica aberto (útil para desenvolvimento local).
+
 ## Rodar localmente
 
 **Pré-requisitos:** Node.js 18+
@@ -51,9 +71,10 @@ servidor precisa estar acessível pela internet — não apenas na rede local.
 2. Crie uma conta em [render.com](https://render.com) e escolha
    **New + → Blueprint**, apontando para o seu repositório. O arquivo
    [`render.yaml`](render.yaml) já configura o build/start automaticamente.
-3. Nas variáveis de ambiente do serviço, preencha `GEMINI_API_KEY` (e
-   `APP_URL` com a própria URL pública que o Render vai gerar, ex.:
-   `https://receptor-de-audio-mobile.onrender.com`).
+3. Nas variáveis de ambiente do serviço, preencha `GEMINI_API_KEY`, `APP_URL`
+   (a própria URL pública que o Render vai gerar, ex.:
+   `https://receptor-de-audio-mobile.onrender.com`) e, se quiser exigir senha
+   para acessar o link, `APP_PASSWORD`.
 4. Após o deploy, acesse a URL pública no computador (receptor) e compartilhe
    o link/QR Code de emissor com os celulares — eles podem estar em
    qualquer rede.

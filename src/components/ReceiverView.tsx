@@ -641,6 +641,16 @@ export const ReceiverView: React.FC<ReceiverViewProps> = ({
               </h3>
 
               <div className="flex items-center gap-1">
+                {audios.length > 0 && (
+                  <button
+                    onClick={onClearAllAudios}
+                    className="p-1.5 rounded-lg bg-white/5 hover:bg-red-500/10 hover:text-red-400 text-gray-400 border border-white/5 hover:border-red-500/30 text-xs transition-colors"
+                    title="Excluir todos os áudios desta sala"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
                 <button
                   onClick={() => setShowFilters(!showFilters)}
                   className={`p-1.5 rounded-lg border text-xs transition-colors ${
@@ -807,6 +817,17 @@ export const ReceiverView: React.FC<ReceiverViewProps> = ({
                             IA
                           </button>
                         )}
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteAudio(audio.id);
+                          }}
+                          className="p-1 rounded text-gray-600 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                          title="Excluir este áudio"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
                   );

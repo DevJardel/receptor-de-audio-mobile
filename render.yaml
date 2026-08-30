@@ -13,3 +13,7 @@ services:
         sync: false
       - key: APP_URL
         sync: false
+      - key: APP_PASSWORD
+        sync: false
+      - key: STORAGE_LIMIT_MB
+        value: "150"

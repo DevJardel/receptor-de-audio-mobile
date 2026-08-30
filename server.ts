@@ -7,6 +7,36 @@ import crypto from "crypto";
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+// Total audio storage cap per room (bytes). Since audios live in RAM only,
+// this protects the server from running out of memory. Oldest already-heard
+// audios are evicted first when a new upload would exceed the cap.
+const MAX_ROOM_STORAGE_BYTES = (Number(process.env.STORAGE_LIMIT_MB) || 150) * 1024 * 1024;
+
+// Optional shared-password gate (HTTP Basic Auth). Set APP_PASSWORD in the
+// environment to require it; leave unset to keep the app open (e.g. local dev).
+function requireAppPassword(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const expectedPassword = process.env.APP_PASSWORD;
+  if (!expectedPassword) return next(); // no password configured: open access
+
+  const authHeader = req.headers.authorization || "";
+  const [scheme, encoded] = authHeader.split(" ");
+
+  if (scheme === "Basic" && encoded) {
+    const decoded = Buffer.from(encoded, "base64").toString("utf-8");
+    const suppliedPassword = decoded.slice(decoded.indexOf(":") + 1);
+
+    // Constant-time comparison to avoid timing side-channels.
+    const a = Buffer.from(suppliedPassword);
+    const b = Buffer.from(expectedPassword);
+    const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (match) return next();
+  }
+
+  res.set("WWW-Authenticate", 'Basic realm="Receptor de Audio", charset="UTF-8"');
+  res.status(401).send("Senha necessária para acessar o Receptor de Áudio Mobile.");
+}
+app.use(requireAppPassword);
+
 // Set user limits for audio payload (e.g. up to 50MB for longer voice recordings)
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
@@ -36,6 +66,36 @@ export interface StoredAudio {
 // In-memory data store with default demo room
 const audioStore: Map<string, StoredAudio> = new Map();
 const sseClients: Map<string, Set<express.Response>> = new Map();
+
+// Sum of stored audio bytes for a room
+function getRoomStorageBytes(roomId: string): number {
+  let total = 0;
+  for (const audio of audioStore.values()) {
+    if (audio.roomId === roomId) total += audio.sizeBytes || 0;
+  }
+  return total;
+}
+
+// Free up space in a room by deleting the oldest already-heard audios first
+// (then oldest overall if still needed) until there's room for `incomingBytes`.
+function evictRoomStorageIfNeeded(roomId: string, incomingBytes: number) {
+  const limit = MAX_ROOM_STORAGE_BYTES;
+  if (getRoomStorageBytes(roomId) + incomingBytes <= limit) return;
+
+  const roomAudios = Array.from(audioStore.values())
+    .filter((a) => a.roomId === roomId)
+    .sort((a, b) => {
+      // Already-played audios go first (safer to evict), then oldest first.
+      if (!!a.played !== !!b.played) return a.played ? -1 : 1;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+
+  for (const audio of roomAudios) {
+    if (getRoomStorageBytes(roomId) + incomingBytes <= limit) break;
+    audioStore.delete(audio.id);
+    broadcastToRoom(roomId, "audio_deleted", { id: audio.id, reason: "storage_limit" });
+  }
+}
 
 // Helper to broadcast SSE to room subscribers
 function broadcastToRoom(roomId: string, eventType: string, data: any) {
@@ -189,6 +249,13 @@ app.post("/api/audios", (req, res) => {
     const id = "aud_" + crypto.randomBytes(8).toString("hex");
     const cleanBase64 = audioBase64.startsWith("data:") ? audioBase64 : `data:${mimeType};base64,${audioBase64}`;
     const approximateSize = Math.round((cleanBase64.length * 3) / 4);
+
+    if (approximateSize > MAX_ROOM_STORAGE_BYTES) {
+      return res.status(413).json({
+        error: `Áudio maior que o limite total de armazenamento da sala (${Math.round(MAX_ROOM_STORAGE_BYTES / 1024 / 1024)}MB).`,
+      });
+    }
+    evictRoomStorageIfNeeded(roomId, approximateSize);
 
     const newAudio: StoredAudio = {
       id,
