@@ -1,0 +1,6 @@
+{
+  "name": "Receptor de Áudio Mobile",
+  "description": "Aplicativo web para receber áudios e gravações de voz enviados em tempo real de celulares via QR Code ou link, com player interativo e transcrição inteligente.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
