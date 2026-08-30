@@ -17,6 +17,10 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Safety net: this dev server should never actually be reached in a
+      // deployed environment (server.ts picks production mode there), but
+      // in case it is, don't let Vite's host allowlist block real requests.
+      allowedHosts: true as const,
     },
   };
 });

@@ -506,9 +506,15 @@ Texto do áudio:
   }
 });
 
-// Vite middleware & Production setup
+// Vite middleware & Production setup.
+// Render always sets RENDER=true on every service, regardless of whether
+// NODE_ENV=production was configured for this instance — use it as a
+// reliable fallback so the app never accidentally serves Vite's dev server
+// (which blocks unknown hosts) on a deployed environment.
+const isProductionEnv = process.env.NODE_ENV === "production" || !!process.env.RENDER;
+
 async function startServer() {
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProductionEnv) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
