@@ -164,6 +164,8 @@ app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
     hasGeminiKey: !!process.env.GEMINI_API_KEY,
+    hasAppPassword: !!process.env.APP_PASSWORD,
+    isProductionEnv,
     totalAudios: audioStore.size,
     timestamp: new Date().toISOString(),
   });
