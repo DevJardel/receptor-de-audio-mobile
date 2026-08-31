@@ -32,11 +32,13 @@ import {
 interface MobileSenderViewProps {
   roomId: string;
   onSwitchToReceiver: () => void;
+  authToken?: string | null;
 }
 
 export const MobileSenderView: React.FC<MobileSenderViewProps> = ({
   roomId,
   onSwitchToReceiver,
+  authToken,
 }) => {
   const [activeTab, setActiveTab] = useState<"record" | "file">("record");
   
@@ -261,9 +263,14 @@ export const MobileSenderView: React.FC<MobileSenderViewProps> = ({
         tags: selectedTags,
       };
 
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (authToken) {
+        headers["Authorization"] = `Bearer ${authToken}`;
+      }
+
       const response = await fetch("/api/audios", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
 
@@ -316,9 +323,14 @@ export const MobileSenderView: React.FC<MobileSenderViewProps> = ({
         tags: ["Teste", "Voz"],
       };
 
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (authToken) {
+        headers["Authorization"] = `Bearer ${authToken}`;
+      }
+
       await fetch("/api/audios", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
 

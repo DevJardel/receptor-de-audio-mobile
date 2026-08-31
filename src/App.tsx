@@ -4,10 +4,21 @@ import { ReceiverView } from "./components/ReceiverView";
 import { MobileSenderView } from "./components/MobileSenderView";
 import { QRCodeModal } from "./components/QRCodeModal";
 import { AIAnalysisModal } from "./components/AIAnalysisModal";
+import LoginView from "./components/LoginView";
 import { playNotificationChime } from "./utils/audioHelpers";
 import { Radio, AlertCircle } from "lucide-react";
 
 export default function App() {
+  // Authentication state
+  const [authToken, setAuthToken] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("authToken");
+    }
+    return null;
+  });
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(false);
+
   // Read URL query params for mode and room
   const getInitialState = () => {
     if (typeof window === "undefined") {
@@ -45,41 +56,95 @@ export default function App() {
   const prevAudiosCountRef = useRef<number>(0);
   const eventSourceRef = useRef<EventSource | null>(null);
 
-  // Fetch audios from server
-  const fetchAudios = useCallback(async (isSilent = false) => {
-    try {
-      if (!isSilent) setIsRefreshing(true);
-      const res = await fetch(`/api/audios?roomId=${encodeURIComponent(roomId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        const incomingList: AudioItem[] = data.audios || [];
-
-        // Check if a new audio arrived (for chime & toast)
-        if (incomingList.length > prevAudiosCountRef.current && prevAudiosCountRef.current > 0) {
-          const newest = incomingList[0];
-          playNotificationChime();
-          setNewAudioToast({
-            title: newest.title,
-            message: `Novo áudio recebido de ${newest.senderName}!`,
-          });
-          setTimeout(() => setNewAudioToast(null), 5000);
-        }
-
-        prevAudiosCountRef.current = incomingList.length;
-        setAudios(incomingList);
-
-        // Keep selected audio in sync if open in AI modal
-        if (selectedAudioForAI) {
-          const updated = incomingList.find((a) => a.id === selectedAudioForAI.id);
-          if (updated) setSelectedAudioForAI(updated);
-        }
+  // Helper to add auth token to fetch headers
+  const fetchWithAuth = useCallback(
+    async (url: string, options: RequestInit = {}) => {
+      const headers = { ...options.headers } as Record<string, string>;
+      if (authToken) {
+        headers["Authorization"] = `Bearer ${authToken}`;
       }
-    } catch (err) {
-      console.warn("Failed to fetch audios:", err);
-    } finally {
-      if (!isSilent) setIsRefreshing(false);
-    }
-  }, [roomId, selectedAudioForAI]);
+      return fetch(url, { ...options, headers });
+    },
+    [authToken]
+  );
+
+  // Check if authentication is required and valid
+  useEffect(() => {
+    const checkAuth = async () => {
+      try {
+        const res = await fetch("/api/auth/verify", {
+          headers: authToken ? { "Authorization": `Bearer ${authToken}` } : {},
+        });
+        const data = await res.json();
+
+        if (!data.authenticated) {
+          // Auth required and token invalid
+          if (authToken) {
+            localStorage.removeItem("authToken");
+            setAuthToken(null);
+          }
+          setNeedsAuth(true);
+        } else {
+          // Already authenticated or no auth needed
+          setNeedsAuth(false);
+        }
+      } catch (err) {
+        console.warn("Error checking auth:", err);
+        // Assume needs auth on error
+        setNeedsAuth(true);
+      } finally {
+        setIsCheckingAuth(false);
+      }
+    };
+
+    checkAuth();
+  }, [authToken]);
+
+  // Handle login
+  const handleLogin = (token: string) => {
+    localStorage.setItem("authToken", token);
+    setAuthToken(token);
+    setNeedsAuth(false);
+  };
+
+  // Fetch audios from server
+  const fetchAudios = useCallback(
+    async (isSilent = false) => {
+      try {
+        if (!isSilent) setIsRefreshing(true);
+        const res = await fetchWithAuth(`/api/audios?roomId=${encodeURIComponent(roomId)}`);
+        if (res.ok) {
+          const data = await res.json();
+          const incomingList: AudioItem[] = data.audios || [];
+
+          // Check if a new audio arrived (for chime & toast)
+          if (incomingList.length > prevAudiosCountRef.current && prevAudiosCountRef.current > 0) {
+            const newest = incomingList[0];
+            playNotificationChime();
+            setNewAudioToast({
+              title: newest.title,
+              message: `Novo áudio recebido de ${newest.senderName}!`,
+            });
+            setTimeout(() => setNewAudioToast(null), 5000);
+          }
+
+          prevAudiosCountRef.current = incomingList.length;
+          setAudios(incomingList);
+
+          // Keep selected audio in sync if open in AI modal
+          if (selectedAudioForAI) {
+            const updated = incomingList.find((a) => a.id === selectedAudioForAI.id);
+            if (updated) setSelectedAudioForAI(updated);
+          }
+        }
+      } catch (err) {
+        console.warn("Failed to fetch audios:", err);
+      } finally {
+        if (!isSilent) setIsRefreshing(false);
+      }
+    },
+    [roomId, selectedAudioForAI, fetchWithAuth]
+  );
 
   // Initial fetch and periodic sync
   useEffect(() => {
@@ -143,7 +208,7 @@ export default function App() {
   const handleDeleteAudio = async (id: string) => {
     if (!confirm("Tem certeza que deseja excluir esta gravação?")) return;
     try {
-      await fetch(`/api/audios/${id}`, { method: "DELETE" });
+      await fetchWithAuth(`/api/audios/${id}`, { method: "DELETE" });
       setAudios((prev) => prev.filter((a) => a.id !== id));
       if (selectedAudioForAI?.id === id) {
         setIsAIModalOpen(false);
@@ -158,7 +223,7 @@ export default function App() {
   const handleClearAllAudios = async () => {
     if (!confirm("Deseja apagar todos os áudios desta sessão?")) return;
     try {
-      await fetch(`/api/audios?roomId=${encodeURIComponent(roomId)}`, { method: "DELETE" });
+      await fetchWithAuth(`/api/audios?roomId=${encodeURIComponent(roomId)}`, { method: "DELETE" });
       setAudios([]);
     } catch (e) {
       console.error(e);
@@ -173,7 +238,7 @@ export default function App() {
       prev.map((a) => (a.id === audioId ? { ...a, played: true } : a))
     );
     try {
-      await fetch(`/api/audios/${audioId}`, {
+      await fetchWithAuth(`/api/audios/${audioId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ played: true }),
@@ -190,7 +255,7 @@ export default function App() {
       setAudios((prev) =>
         prev.map((a) => (a.id === audio.id ? { ...a, isFavorite: nextFavorite } : a))
       );
-      await fetch(`/api/audios/${audio.id}`, {
+      await fetchWithAuth(`/api/audios/${audio.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isFavorite: nextFavorite }),
@@ -204,7 +269,7 @@ export default function App() {
   const handleTranscribeAudio = async (audioId: string) => {
     try {
       setIsTranscribing(true);
-      const res = await fetch("/api/ai/transcribe", {
+      const res = await fetchWithAuth("/api/ai/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ audioId, language: "pt-BR" }),
@@ -232,7 +297,7 @@ export default function App() {
   const handleSummarizeAudio = async (audioId: string) => {
     try {
       setIsSummarizing(true);
-      const res = await fetch("/api/ai/summarize", {
+      const res = await fetchWithAuth("/api/ai/summarize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ audioId }),
@@ -279,6 +344,22 @@ export default function App() {
     setIsAIModalOpen(true);
   };
 
+  // Show login screen if checking auth or auth is required
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
+          <p className="text-gray-600">Carregando...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (needsAuth) {
+    return <LoginView onLogin={handleLogin} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#050505] text-[#e0e0e0] relative selection:bg-cyan-500/30 selection:text-cyan-200">
       {/* Toast Notification for incoming live audio */}
@@ -322,6 +403,7 @@ export default function App() {
         <MobileSenderView
           roomId={roomId}
           onSwitchToReceiver={() => setMode("receiver")}
+          authToken={authToken}
         />
       )}
 

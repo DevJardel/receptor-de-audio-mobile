@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
@@ -12,30 +13,46 @@ const PORT = Number(process.env.PORT) || 3000;
 // audios are evicted first when a new upload would exceed the cap.
 const MAX_ROOM_STORAGE_BYTES = (Number(process.env.STORAGE_LIMIT_MB) || 150) * 1024 * 1024;
 
-// Optional shared-password gate (HTTP Basic Auth). Set APP_PASSWORD in the
-// environment to require it; leave unset to keep the app open (e.g. local dev).
-function requireAppPassword(req: express.Request, res: express.Response, next: express.NextFunction) {
+// In-memory session tokens (maps token string to expiration time in ms)
+const sessionTokens: Map<string, number> = new Map();
+const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+// Generate a random session token
+function generateToken(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
+// Middleware: Validate session token for API routes (skip for /api/auth/*, /api/health, and static files)
+function requireValidSession(req: express.Request, res: express.Response, next: express.NextFunction) {
   const expectedPassword = process.env.APP_PASSWORD;
-  if (!expectedPassword) return next(); // no password configured: open access
 
-  const authHeader = req.headers.authorization || "";
-  const [scheme, encoded] = authHeader.split(" ");
+  // If no password configured, open access to all
+  if (!expectedPassword) return next();
 
-  if (scheme === "Basic" && encoded) {
-    const decoded = Buffer.from(encoded, "base64").toString("utf-8");
-    const suppliedPassword = decoded.slice(decoded.indexOf(":") + 1);
+  // Only protect /api/* routes (except auth endpoints)
+  if (!req.path.startsWith("/api/")) return next();
 
-    // Constant-time comparison to avoid timing side-channels.
-    const a = Buffer.from(suppliedPassword);
-    const b = Buffer.from(expectedPassword);
-    const match = a.length === b.length && crypto.timingSafeEqual(a, b);
-    if (match) return next();
+  // Skip auth check for auth endpoints and health check
+  if (req.path === "/api/auth/login" || req.path === "/api/auth/verify" || req.path === "/api/auth/logout" || req.path === "/api/health") {
+    return next();
   }
 
-  res.set("WWW-Authenticate", 'Basic realm="Receptor de Audio", charset="UTF-8"');
-  res.status(401).send("Senha necessária para acessar o Receptor de Áudio Mobile.");
+  // For protected API routes, check bearer token
+  const authHeader = req.headers.authorization || "";
+  const [scheme, token] = authHeader.split(" ");
+
+  if (scheme === "Bearer" && token) {
+    const expiresAt = sessionTokens.get(token);
+    if (expiresAt && expiresAt > Date.now()) {
+      // Token is valid, extend its expiration
+      sessionTokens.set(token, Date.now() + SESSION_DURATION_MS);
+      return next();
+    }
+  }
+
+  res.status(401).json({ error: "Não autenticado. Por favor, faça login." });
 }
-app.use(requireAppPassword);
+app.use(requireValidSession);
 
 // Set user limits for audio payload (e.g. up to 50MB for longer voice recordings)
 app.use(express.json({ limit: "50mb" }));
@@ -169,6 +186,77 @@ app.get("/api/health", (req, res) => {
     totalAudios: audioStore.size,
     timestamp: new Date().toISOString(),
   });
+});
+
+// 1.5. Authentication endpoints
+// POST /api/auth/login - Validate password and return session token
+app.post("/api/auth/login", (req, res) => {
+  const expectedPassword = process.env.APP_PASSWORD;
+  console.log("[AUTH] POST /api/auth/login - Password configured:", !!expectedPassword);
+
+  if (!expectedPassword) {
+    // No password configured, reject this call
+    console.log("[AUTH] No password configured, rejecting login attempt");
+    return res.status(400).json({ error: "Autenticação não está ativada no servidor." });
+  }
+
+  const { password } = req.body;
+  if (!password) {
+    console.log("[AUTH] No password provided in request");
+    return res.status(400).json({ error: "Senha necessária." });
+  }
+
+  console.log("[AUTH] Validating password...");
+  // Constant-time comparison
+  const a = Buffer.from(password);
+  const b = Buffer.from(expectedPassword);
+  const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+
+  if (!match) {
+    console.log("[AUTH] Password mismatch");
+    return res.status(401).json({ error: "Senha incorreta." });
+  }
+
+  console.log("[AUTH] Password correct, generating token");
+  // Generate and store token
+  const token = generateToken();
+  sessionTokens.set(token, Date.now() + SESSION_DURATION_MS);
+
+  console.log("[AUTH] Token generated and stored:", token.substring(0, 8) + "...");
+  res.json({ token, expiresIn: SESSION_DURATION_MS });
+});
+
+// GET /api/auth/verify - Check if token is still valid
+app.get("/api/auth/verify", (req, res) => {
+  const expectedPassword = process.env.APP_PASSWORD;
+
+  if (!expectedPassword) {
+    return res.json({ authenticated: true }); // No password = always authenticated
+  }
+
+  const authHeader = req.headers.authorization || "";
+  const [scheme, token] = authHeader.split(" ");
+
+  if (scheme === "Bearer" && token) {
+    const expiresAt = sessionTokens.get(token);
+    if (expiresAt && expiresAt > Date.now()) {
+      return res.json({ authenticated: true, expiresAt });
+    }
+  }
+
+  res.json({ authenticated: false });
+});
+
+// POST /api/auth/logout - Invalidate token
+app.post("/api/auth/logout", (req, res) => {
+  const authHeader = req.headers.authorization || "";
+  const [scheme, token] = authHeader.split(" ");
+
+  if (scheme === "Bearer" && token) {
+    sessionTokens.delete(token);
+  }
+
+  res.json({ success: true });
 });
 
 // 2. SSE Stream for real-time incoming audio notifications
